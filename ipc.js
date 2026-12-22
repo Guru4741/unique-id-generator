@@ -87,11 +87,15 @@ const EventEmitter = require("events");
 const fs = require("fs");
 
 const SOCKET_PATH = "/tmp/my-node-ipc-new.sock";
+const PORT = 9000;
+const HOST = "127.0.0.1";
 
 class IPC extends EventEmitter {
-    constructor(socketPath = SOCKET_PATH) {
+    constructor(port = PORT, host = HOST) {
         super();
-        this.socketPath = socketPath;
+        // this.socketPath = socketPath;
+        this.port = port;
+        this.host = host;
         this.socket = null;
         this.buffer = "";
         this.server = null;
@@ -99,11 +103,11 @@ class IPC extends EventEmitter {
 
     listen() {
 
-        fs.rmSync(this.socketPath, { force: true });
+        // fs.rmSync(this.socketPath, { force: true });
 
         this.server = net.createServer(socket => {
             // this.attach(socket);
-            const connection = new IPC(this.socketPath);
+            const connection = new IPC(this.port, this.host);
             connection.attach(socket);
             this.emit("connection", connection);
         });
@@ -114,11 +118,11 @@ class IPC extends EventEmitter {
             }
         });
 
-        this.server.listen(this.socketPath);
+        this.server.listen(this.port, this.host);
     }
 
     connect() {
-        const socket = net.createConnection(this.socketPath);
+        const socket = net.createConnection(this.port, this.host);
 
         socket.on("connect", () => {
             this.attach(socket);

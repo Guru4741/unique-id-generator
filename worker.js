@@ -31,9 +31,10 @@
 const IPC = require("./ipc");
 const Snowflake = require("./index");
 
-const SOCKET_PATH = "/tmp/idgen.sock";
+// const SOCKET_PATH = "/tmp/idgen.sock";
 
-const ipc = new IPC(SOCKET_PATH);
+const ipc = new IPC(9000, "127.0.0.1");
+let generator = null;
 
 ipc.on("connected", () => {
     ipc.send({type: "register", pid: process.pid });

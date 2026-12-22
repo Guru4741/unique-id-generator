@@ -11,18 +11,18 @@ const EPOCH = 1288834974657n;
 const TIMEOUT_MS = 2000;
 const RESPAWN_DELAY_MS = 500;
 
-const decodeID = (id) => {
-    const n = BigInt(id);
-    return {
-        time: new Date(Number((n >> 22n) + EPOCH)).toISOString(),
-        workerId: Number((n >> 12n) & 1023n),
-        sequence: Number(n & 4095n),
-    }
-}
+// const decodeID = (id) => {
+//     const n = BigInt(id);
+//     return {
+//         time: new Date(Number((n >> 22n) + EPOCH)).toISOString(),
+//         workerId: Number((n >> 12n) & 1023n),
+//         sequence: Number(n & 4095n),
+//     }
+// }
 
 const children = [];
 const workers = [];
-const seen = new Set();
+// const seen = new Set();
 // let pending = IDS_PER_WORKER * NUM_WORKERS;
 const usedWorkerIds = new Set();
 const pendingRequests = new Map();
@@ -71,9 +71,9 @@ const getID = () => {
     })
 }
 
-const ipc = new IPC(SOCKET_PATH);
+const ipc = new IPC(9000);
 ipc.listen();
-console.log(`Coordinator listening on ${SOCKET_PATH}`);
+console.log(`Coordinator listening on 9000`);
 
 
 const allocateWorkerId = () => {
@@ -96,6 +96,13 @@ ipc.on("connection", (worker) => {
             console.log(`Worker ${worker.workerId} registered (pid ${message.pid})`);
             return;
           }
+
+          if (message.type === "getId") {
+            getID()
+                .then((id) => worker.send({ type: "id", requestId: message.requestId, id }))
+                .catch((err) => worker.send({ type: "error", requestId: message.requestId, message: err.message }));
+            return;
+        }
 
           if (message.type === "id") {
             const request = pendingRequests.get(message.requestId);
@@ -121,24 +128,24 @@ ipc.on("connection", (worker) => {
       });
 })
 
-setInterval(async () => {
-    const results = await Promise.allSettled(Array.from({ length: 6 }, () => getID()));
+// setInterval(async () => {
+//     const results = await Promise.allSettled(Array.from({ length: 6 }, () => getID()));
 
-    const servedBy = [];
+//     const servedBy = [];
 
-    for (const r of results) {
-        if (r.status === "rejected") {
-          servedBy.push("x");
-          continue;
-        }
-        if (seen.has(r.value)) console.log(`Duplicate ID detected: ${r.value}`);
-        seen.add(r.value);
-        servedBy.push(decodeID(r.value).workerId);
-      }
-    console.log(`[${servedBy}]  total unique: ${seen.size}`);
+//     for (const r of results) {
+//         if (r.status === "rejected") {
+//           servedBy.push("x");
+//           continue;
+//         }
+//         if (seen.has(r.value)) console.log(`Duplicate ID detected: ${r.value}`);
+//         seen.add(r.value);
+//         servedBy.push(decodeID(r.value).workerId);
+//       }
+//     console.log(`[${servedBy}]  total unique: ${seen.size}`);
 
 
-}, 1000)
+// }, 1000)
 
 // const spawnChild = () => {
 //     const child = fork(path.join(__dirname, "child.js"));

@@ -7,6 +7,10 @@ const HEARTBEAT_INTERVAL_MS = 1000;
 let generator = null;
 let heartbeatTimer = null;
 
+let leaseMs = 0;
+let leaseExpiresAt = 0;
+let registeredAt = 0;
+
 // --- serve clients ---
 const server = new IPC(WORKER_PORT, "127.0.0.1");
 server.listen();
@@ -16,11 +20,11 @@ server.on("connection", (client) => {
   client.on("message", (message) => {
     if (message.type !== "getId") return;
 
-    if (!generator) {
+    if (!generator|| performance.now() >= leaseExpiresAt) {
       client.send({
         type: "error",
         requestId: message.requestId,
-        message: "Worker not ready",
+        message: generator ? "Lease expired" : "Worker not ready",
       });
       return;
     }
@@ -37,6 +41,7 @@ server.on("connection", (client) => {
 const coord = new IPC(9000, "127.0.0.1");
 
 coord.on("connected", () => {
+  registeredAt = performance.now();
   coord.send({
     type: "register",
     pid: process.pid,
@@ -47,14 +52,21 @@ coord.on("connected", () => {
 
 coord.on("message", (message) => {
   if (message.type === "assign") {
+    leaseMs = message.leaseMs;
+    leaseExpiresAt = registeredAt + leaseMs;
     generator = new Snowflake(message.workerId);
     console.log(`Assigned worker ID ${message.workerId} (pid ${process.pid}, port ${WORKER_PORT})`);
 
     clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
-      coord.send({ type: "heartbeat" });
+      coord.send({ type: "heartbeat", sentAt: performance.now() });
     }, HEARTBEAT_INTERVAL_MS);
   }
+
+  if (message.type === "heartbeatAck") {
+    leaseExpiresAt = message.sentAt + leaseMs;
+  }
+
 });
 
 coord.on("disconnected", () => {

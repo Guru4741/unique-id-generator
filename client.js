@@ -47,8 +47,8 @@ const connectWorker = (info) => {
 
   const ipc = new IPC(info.port, info.host);
   const entry = { workerId: info.workerId, ipc };
-  workerConns.push(entry);
-  console.log(`Connected to worker ${info.workerId} at ${info.host}:${info.port}`);
+//   workerConns.push(entry);
+//   console.log(`Connected to worker ${info.workerId} at ${info.host}:${info.port}`);
 
   ipc.on("message", (message) => {
     const request = pendingRequests.get(message.requestId);
@@ -66,6 +66,11 @@ const connectWorker = (info) => {
 
   ipc.on("connectionError", (err) => {
     console.error(`Worker ${info.workerId}: ${err.message}`);
+  });
+
+  ipc.on("connected", () => {
+    workerConns.push(entry);
+    console.log(`Connected to worker ${info.workerId} at ${info.host}:${info.port}`);
   });
 
   ipc.connect();
@@ -91,6 +96,7 @@ const getID = () => {
     const timer = setTimeout(() => {
       pendingRequests.delete(requestId);
       reject(new Error(`Timeout waiting for worker ${worker.workerId}`));
+      worker.ipc.close();
     }, TIMEOUT_MS);
 
     pendingRequests.set(requestId, {

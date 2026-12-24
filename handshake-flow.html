@@ -58,6 +58,17 @@
     button:hover:not(:disabled) { border-color: var(--ink); }
     button:disabled { opacity: 0.4; cursor: not-allowed; }
     button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+    button.active { background: var(--coord); color: #fff; border-color: var(--coord); }
+
+    select {
+      font: inherit;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      padding: 8px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
 
     .step-label { font-variant-numeric: tabular-nums; color: var(--muted); margin-left: 4px; }
 
@@ -73,8 +84,10 @@
       border-radius: 10px;
     }
 
-    .stage { padding: 8px; margin-bottom: 14px; }
+    .stage { padding: 8px; margin-bottom: 14px; overflow: hidden; }
     .stage svg { display: block; width: 100%; height: auto; }
+    .progress-track { height: 3px; background: var(--bg); border-radius: 2px; margin-bottom: 6px; overflow: hidden; }
+    .progress-fill { height: 100%; width: 0%; background: var(--coord); }
     .detail { padding: 14px 16px; margin: 0; }
 
     .node-title { fill: #fff; font-size: 14px; font-weight: 600; }
@@ -94,7 +107,14 @@
     <div class="controls">
       <button type="button" id="prev">Back</button>
       <button type="button" class="primary" id="next">Next step</button>
-      <button type="button" id="replay">Replay</button>
+      <button type="button" id="play">Auto play</button>
+      <select id="speed" aria-label="Auto play speed">
+        <option value="1800">Fast (1.8s)</option>
+        <option value="3000" selected>Normal (3s)</option>
+        <option value="6000">Slow (6s)</option>
+      </select>
+      <button type="button" id="replay">Replay step</button>
+      <button type="button" id="restart">Restart</button>
       <span class="step-label" id="stepLabel"></span>
     </div>
 
@@ -102,7 +122,7 @@
     <p class="sub" id="subtitle"></p>
 
     <div class="legend">
-      <span><span class="swatch" style="background: var(--control)"></span>Register / heartbeat</span>
+      <span><span class="swatch" style="background: var(--control)"></span>Register / lease renewal</span>
       <span><span class="swatch" style="background: var(--discovery)"></span>Discovery</span>
       <span><span class="swatch" style="background: var(--data)"></span>Direct ID traffic</span>
       <span><span class="swatch" style="background: var(--dead)"></span>Dead</span>
@@ -110,6 +130,7 @@
     </div>
 
     <div class="stage" role="img" aria-labelledby="title subtitle">
+      <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
       <svg id="svg" viewBox="0 0 736 530" aria-hidden="true"></svg>
     </div>
 
@@ -233,18 +254,29 @@
         clients: CLIENTS.map(() => "not started"),
         show: allControl(),
         packets: send(allControl(), false),
-        msg: "assign { workerId }",
-        detail: "The coordinator picks the lowest free ID, stores the connection in workers[] and replies. The worker then creates new Snowflake(workerId). The diagram assumes the workers were started in port order."
+        msg: "assign { workerId, leaseMs: 3000 }",
+        detail: "The coordinator picks the lowest free ID and lends it for 3 seconds. The worker creates new Snowflake(workerId) and counts its lease from the moment it sent register. The diagram assumes the workers were started in port order."
       },
       {
         ...base,
-        title: "Heartbeats",
-        subtitle: "Every 1s, 3s timeout",
+        title: "Workers ask to renew the lease",
+        subtitle: "Heartbeat, every 1s",
         clients: CLIENTS.map(() => "not started"),
         show: allControl(),
         packets: send(allControl(), true),
-        msg: "heartbeat",
-        detail: "Each worker pings every second. Once a second the coordinator drops any worker that has been silent for more than 3 seconds and frees its ID."
+        msg: "heartbeat { sentAt }",
+        detail: "Each heartbeat carries the time the worker sent it, read from the worker's own clock. The coordinator records when it arrived, and drops any worker it has not heard from for more than 3 seconds."
+      },
+      {
+        ...base,
+        title: "Coordinator confirms the renewal",
+        subtitle: "New: heartbeats now get a reply",
+        workers: WORKERS.map((w) => `ID ${w}, lease +3s`),
+        clients: CLIENTS.map(() => "not started"),
+        show: allControl(),
+        packets: send(allControl(), false),
+        msg: "heartbeatAck { sentAt }",
+        detail: "The coordinator echoes sentAt back, and the worker sets its lease to end at sentAt + 3s. Counting from the send time means the worker's lease always ends before the coordinator's, and an old reply cannot extend it."
       },
       {
         ...base,
@@ -287,40 +319,51 @@
         subtitle: "Unique across all four clients",
         packets: send(allData(), false),
         msg: "id { requestId, id }",
-        detail: "A worker is one process with one Snowflake instance, so it never gives two clients the same ID. Each client's duplicate check only sees its own IDs, not those of the other three."
+        detail: "Before every ID the worker checks its lease, and answers \"Lease expired\" if it has run out. A worker is one process with one Snowflake instance, so it never gives two clients the same ID. Each client's duplicate check only sees its own IDs, not those of the other three."
       },
       {
         ...base,
         title: "A worker is killed",
         subtitle: "Ctrl+C or kill -9 on :9102",
-        workers: ["ID 0", "ID 1", "dead, ID 2 freed", "ID 3", "ID 4"],
+        workers: ["ID 0", "ID 1", "dead, ID 2 held", "ID 3", "ID 4"],
         clients: CLIENTS.map(() => "4 connections"),
         show: without(base.show, ["control-2", ...dataTo(2)]),
         dead: [2],
-        detail: "The OS closes the worker's sockets. The coordinator removes it and frees ID 2 at once, without waiting for heartbeats. Each client removes its connection and carries on with the other four."
+        detail: "The OS closes the worker's sockets. The coordinator removes it at once but holds ID 2 until 3.5s after its last heartbeat (3s lease + 0.5s margin), because a lost connection does not prove the worker has stopped. Each client removes its connection and carries on with the other four."
       },
       {
         ...base,
         title: "A replacement joins",
-        subtitle: "node worker.js 9102",
+        subtitle: "node worker.js 9102, after the hold has ended",
         workers: ["ID 0", "ID 1", "new, gets ID 2", "ID 3", "ID 4"],
         clients: CLIENTS.map(() => "finds it in ≤ 5s"),
         show: [...allControl(), ...allDisc(), ...without(allData(), dataTo(2))],
         packets: send(["control-2"], true),
         msg: "register → assign 2",
-        detail: "ID 2 is the lowest free ID, so the new process gets it. Clients connect to it at their next discovery refresh."
+        detail: "ID 2 is free again and is the lowest, so the new process gets it. Had it started during the hold, it would have received ID 5. Clients connect to it at their next discovery refresh."
       },
       {
         ...base,
         title: "A worker freezes",
-        subtitle: "kill -STOP on :9104 — the gap leases will close",
+        subtitle: "kill -STOP on :9104",
         workers: ["ID 0", "ID 1", "ID 2", "ID 3", "frozen"],
         clients: CLIENTS.map(() => "some x (timeout)"),
         show: without(base.show, ["control-4"]),
         frozen: [4],
         packets: send(dataTo(4), true),
         msg: "getId → no reply",
-        detail: "After about 3 to 4 seconds the coordinator drops it and frees ID 4. The client sockets stay open, so clients keep sending to it and get a timeout after 2s. They also skip a new ID 4 worker while the old connection exists. If the old one wakes, it can answer a few queued requests with ID 4 before it exits."
+        detail: "It stops renewing, so its lease runs out while it is frozen. Client requests time out after 2s, and the client then closes that connection. After about 3 to 4 seconds the coordinator drops the worker too, and frees ID 4 once the lease and margin have passed."
+      },
+      {
+        ...base,
+        title: "The frozen worker wakes up",
+        subtitle: "kill -CONT — the lease prevents duplicates",
+        workers: ["ID 0", "ID 1", "ID 2", "ID 3", "lease expired"],
+        clients: CLIENTS.map(() => "4 connections"),
+        show: without(base.show, ["control-4", ...dataTo(4)]),
+        frozen: [4],
+        msg: "getId → Lease expired",
+        detail: "ID 4 may already belong to a new worker on another port. If the old one finds queued getId requests, it checks its lease first and refuses them. It then sees that the coordinator closed its connection, and exits."
       },
       {
         ...base,
@@ -331,7 +374,7 @@
         clients: CLIENTS.map(() => "all x"),
         show: [],
         dead: ["coord", 0, 1, 2, 3, 4],
-        detail: "worker.js calls process.exit(0) when it loses the coordinator. Clients log \"still using known workers\", but those workers are gone, so ID generation stops. Keeping workers alive here is only safe with a lease that makes them stop on their own."
+        detail: "worker.js calls process.exit(0) when it loses the coordinator. Clients log \"still using known workers\", but those workers are gone, so ID generation stops. With leases in place, workers could now safely keep serving until their lease ends and try to reconnect. That is not implemented yet."
       }
     ];
 
@@ -404,6 +447,63 @@
       }
 
       animate(step.packets);
+      scheduleNext();
+    };
+
+    // ---- auto play ----
+    let playing = false;
+    let autoTimer = null;
+    let progressAnim = null;
+    const playBtn = document.getElementById("play");
+    const speedSelect = document.getElementById("speed");
+    const progressFill = document.getElementById("progressFill");
+
+    const resetProgress = () => {
+      if (progressAnim) progressAnim.cancel();
+      progressAnim = null;
+      progressFill.style.width = "0%";
+    };
+
+    const setPlaying = (value) => {
+      playing = value;
+      playBtn.textContent = playing ? "Pause" : "Auto play";
+      playBtn.classList.toggle("active", playing);
+      if (!playing) resetProgress();
+    };
+
+    // Runs after every paint, so manual navigation also restarts the countdown.
+    const scheduleNext = () => {
+      clearTimeout(autoTimer);
+      resetProgress();
+      if (!playing) return;
+      if (index === steps.length - 1) {
+        setPlaying(false);
+        return;
+      }
+      const delay = Number(speedSelect.value);
+      if (!reduceMotion && progressFill.animate) {
+        progressAnim = progressFill.animate(
+          [{ width: "0%" }, { width: "100%" }],
+          { duration: delay, easing: "linear", fill: "forwards" }
+        );
+      }
+      autoTimer = setTimeout(() => go(1), delay);
+    };
+
+    const togglePlay = () => {
+      if (playing) {
+        setPlaying(false);
+        clearTimeout(autoTimer);
+        return;
+      }
+      setPlaying(true);
+      index = index === steps.length - 1 ? 0 : index + 1;
+      paint();
+    };
+
+    const restart = () => {
+      index = 0;
+      paint();
     };
 
     const go = (delta) => {
@@ -414,6 +514,9 @@
     document.getElementById("prev").addEventListener("click", () => go(-1));
     document.getElementById("next").addEventListener("click", () => go(1));
     document.getElementById("replay").addEventListener("click", () => paint());
+    playBtn.addEventListener("click", togglePlay);
+    speedSelect.addEventListener("change", () => { if (playing) scheduleNext(); });
+    document.getElementById("restart").addEventListener("click", restart);
     document.addEventListener("keydown", (event) => {
       if (event.key === "ArrowLeft") go(-1);
       if (event.key === "ArrowRight") go(1);

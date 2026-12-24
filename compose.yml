@@ -6,6 +6,8 @@ x-idgen: &idgen
   environment:
     LISTEN_HOST: 0.0.0.0
     COORD_HOST: coordinator
+    GATEWAY_URL: http://gateway:8080
+
 
 services:
   coordinator:
@@ -16,8 +18,19 @@ services:
     <<: *idgen
     command: ["node", "worker.js"]
     depends_on: [coordinator]
+    deploy:
+      replicas: 3
 
+  gateway:
+    <<: *idgen
+    command: ["node", "gateway.js"]
+    depends_on: [coordinator]
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  # load tester, only starts with: podman compose --profile test up client
   client:
     <<: *idgen
     command: ["node", "client.js"]
-    depends_on: [coordinator]
+    depends_on: [gateway]
+    profiles: [test]

@@ -20,7 +20,7 @@ console.log(`Worker listening for clients on ${WORKER_PORT}`);
 
 server.on("connection", (client) => {
   client.on("message", (message) => {
-    if (message.type !== "getId") return;
+    if (message.type !== "getIds") return;
 
     if (!generator|| performance.now() >= leaseExpiresAt) {
       client.send({
@@ -32,9 +32,10 @@ server.on("connection", (client) => {
     }
 
     client.send({
-      type: "id",
+      type: "ids",
       requestId: message.requestId,
-      id: generator.nextId(),
+      ids: Array.from({ length: message.count }, () => generator.nextId()),
+
     });
   });
 });

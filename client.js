@@ -1,4 +1,5 @@
 const { GATEWAY_URL } = require("./config");
+const { createIdClient } = require("./idgen-client");
 
 const EPOCH = 1288834974657n;
 
@@ -11,17 +12,12 @@ const decodeID = (id) => {
   };
 };
 
-const getID = async () => {
-  const res = await fetch(`${GATEWAY_URL}/id`);
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error);
-  return body.id;
-};
+const ids = createIdClient({ url: GATEWAY_URL });
 
 const seen = new Set();
 
 setInterval(async () => {
-  const results = await Promise.allSettled(Array.from({ length: 6 }, () => getID()));
+  const results = await Promise.allSettled(Array.from({ length: 6 }, () => ids.next()));
   const servedBy = [];
 
   for (const result of results) {

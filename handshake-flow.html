@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ID generator — discovery and direct-to-worker flow</title>
+  <title>ID generator — service, gateway and worker flow</title>
   <style>
     :root {
       --bg: #f4f2ee;
@@ -14,9 +14,11 @@
       --coord: #1d4e89;
       --worker: #5b2a86;
       --client: #0f6e6e;
+      --gateway: #3f4a5a;
       --control: #1d4e89;
       --discovery: #b7791f;
-      --data: #0f6e6e;
+      --http: #0f6e6e;
+      --data: #5b2a86;
       --dead: #a4262c;
       --frozen: #8a6d1d;
       --off: #a8a39a;
@@ -98,10 +100,10 @@
 </head>
 <body>
   <main>
-    <h1>Discovery and direct-to-worker flow</h1>
+    <h1>How a service gets its IDs</h1>
     <p class="lede">
-      One coordinator on <code>127.0.0.1:9000</code>, five workers on ports 9100–9104, four clients.
-      The coordinator hands out worker IDs and the worker list. ID requests go straight from client to worker.
+      Services use the <code>idgen-client</code> library, which fetches IDs in batches from the gateway over HTTP.
+      The gateway passes each batch request to one of three workers. The coordinator only manages worker IDs and discovery.
     </p>
 
     <div class="controls">
@@ -124,14 +126,15 @@
     <div class="legend">
       <span><span class="swatch" style="background: var(--control)"></span>Register / lease renewal</span>
       <span><span class="swatch" style="background: var(--discovery)"></span>Discovery</span>
-      <span><span class="swatch" style="background: var(--data)"></span>Direct ID traffic</span>
+      <span><span class="swatch" style="background: var(--http)"></span>HTTP (service ↔ gateway)</span>
+      <span><span class="swatch" style="background: var(--data)"></span>TCP (gateway ↔ worker)</span>
       <span><span class="swatch" style="background: var(--dead)"></span>Dead</span>
       <span><span class="swatch" style="background: var(--frozen)"></span>Frozen</span>
     </div>
 
     <div class="stage" role="img" aria-labelledby="title subtitle">
       <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
-      <svg id="svg" viewBox="0 0 736 530" aria-hidden="true"></svg>
+      <svg id="svg" viewBox="0 0 826 480" aria-hidden="true"></svg>
     </div>
 
     <p class="detail" id="detail"></p>
@@ -142,8 +145,10 @@
     const svg = document.getElementById("svg");
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const WORKERS = [0, 1, 2, 3, 4];
-    const CLIENTS = [0, 1, 2, 3];
+    const WORKERS = [0, 1, 2];
+    const SERVICES = [0, 1, 2];
+    const SERVICE_NAMES = ["orders-service", "users-service", "client.js (load test)"];
+    const BATCH = 100;
 
     const make = (tag, attrs = {}, parent = svg) => {
       const el = document.createElementNS(NS, tag);
@@ -153,10 +158,14 @@
     };
 
     // ---- layout ----
-    const coordBox = { x: 268, y: 12, w: 200, h: 76 };
-    const clientBox = (c) => ({ x: 16, y: 150 + c * 100, w: 164, h: 56 });
-    const workerBox = (w) => ({ x: 556, y: 136 + w * 80, w: 164, h: 56 });
+    const coordBox = { x: 330, y: 34, w: 170, h: 60 };
+    const gatewayBox = { x: 330, y: 230, w: 170, h: 76 };
+    const serviceBox = (s) => ({ x: 12, y: 130 + s * 100, w: 184, h: 76 });
+    const workerBox = (w) => ({ x: 636, y: 140 + w * 100, w: 164, h: 56 });
     const midY = (box) => box.y + box.h / 2;
+
+    make("rect", { x: 306, y: 8, width: 508, height: 412, rx: 12, fill: "none", stroke: "var(--off)", "stroke-dasharray": "5 5" });
+    make("text", { class: "col-label", x: 802, y: 28, "text-anchor": "end" }).textContent = "ID service (podman compose)";
 
     // every edge is stored as [node end, far end]
     const edges = {};
@@ -168,213 +177,268 @@
       edges[key] = { from, to, line };
     };
 
-    for (const w of WORKERS) for (const c of CLIENTS) {
-      addEdge(`data-${c}-${w}`, [180, midY(clientBox(c))], [556, midY(workerBox(w))], "data");
-    }
-    for (const w of WORKERS) addEdge(`control-${w}`, [556, midY(workerBox(w))], [468, 58], "control");
-    for (const c of CLIENTS) addEdge(`disc-${c}`, [180, midY(clientBox(c))], [268, 58], "discovery");
+    for (const s of SERVICES) addEdge(`http-${s}`, [196, midY(serviceBox(s))], [330, midY(gatewayBox)], "http");
+    for (const w of WORKERS) addEdge(`data-${w}`, [500, midY(gatewayBox)], [636, midY(workerBox(w)) + 12], "data");
+    for (const w of WORKERS) addEdge(`control-${w}`, [636, midY(workerBox(w)) - 12], [500, midY(coordBox)], "control");
+    addEdge("disc", [415, 230], [415, 94], "discovery");
 
-    const addNode = (box, color, title) => {
+    const addNode = (box, color, title, textY = box.y + box.h / 2) => {
       const group = make("g");
       const rect = make("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: 8, fill: `var(--${color})` }, group);
-      const name = make("text", { class: "node-title", x: box.x + box.w / 2, y: box.y + box.h / 2 - 5, "text-anchor": "middle" }, group);
-      const sub = make("text", { class: "node-sub", x: box.x + box.w / 2, y: box.y + box.h / 2 + 15, "text-anchor": "middle" }, group);
+      const name = make("text", { class: "node-title", x: box.x + box.w / 2, y: textY - 5, "text-anchor": "middle" }, group);
+      const sub = make("text", { class: "node-sub", x: box.x + box.w / 2, y: textY + 15, "text-anchor": "middle" }, group);
       name.textContent = title;
       return { group, rect, name, sub, color };
     };
 
     const coordNode = addNode(coordBox, "coord", "Coordinator :9000");
-    const workerNodes = WORKERS.map((w) => addNode(workerBox(w), "worker", `Worker :${9100 + w}`));
-    const clientNodes = CLIENTS.map((c) => addNode(clientBox(c), "client", `Client ${c + 1}`));
+    const gatewayNode = addNode(gatewayBox, "gateway", "Gateway :8080");
+    const workerNodes = WORKERS.map((w) => addNode(workerBox(w), "worker", `worker-${w + 1} :9100`));
+    const serviceNodes = SERVICES.map((s) => {
+      const box = serviceBox(s);
+      const node = addNode(box, "client", SERVICE_NAMES[s], box.y + 28);
+      const barWidth = box.w - 32;
+      make("rect", { x: box.x + 16, y: box.y + 57, width: barWidth, height: 7, rx: 3, fill: "rgba(255, 255, 255, 0.25)" }, node.group);
+      const bar = make("rect", { x: box.x + 16, y: box.y + 57, width: 0, height: 7, rx: 3, fill: "#fff" }, node.group);
+      return { ...node, bar, barWidth };
+    });
 
-    make("text", { class: "col-label", x: 98, y: 516, "text-anchor": "middle" }).textContent = "4 × node client.js";
-    make("text", { class: "col-label", x: 638, y: 524, "text-anchor": "middle" }).textContent = "5 × node worker.js <port>";
+    make("text", { class: "col-label", x: 104, y: 432, "text-anchor": "middle" }).textContent = "bar = IDs buffered by idgen-client";
 
     const bubble = make("g");
-    const bubbleRect = make("rect", { y: 100, height: 28, rx: 6, fill: "var(--card)", stroke: "var(--ink)" }, bubble);
-    const bubbleText = make("text", { class: "msg-label", x: 368, y: 119, "text-anchor": "middle" }, bubble);
+    const bubbleRect = make("rect", { y: 440, height: 28, rx: 6, fill: "var(--card)", stroke: "var(--ink)" }, bubble);
+    const bubbleText = make("text", { class: "msg-label", x: 415, y: 459, "text-anchor": "middle" }, bubble);
     const packetLayer = make("g");
 
     // ---- helpers for steps ----
-    const ids = (w) => `ID ${w}`;
     const allControl = () => WORKERS.map((w) => `control-${w}`);
-    const allDisc = () => CLIENTS.map((c) => `disc-${c}`);
-    const allData = () => CLIENTS.flatMap((c) => WORKERS.map((w) => `data-${c}-${w}`));
-    const dataTo = (w) => CLIENTS.map((c) => `data-${c}-${w}`);
+    const allData = () => WORKERS.map((w) => `data-${w}`);
+    const allHttp = () => SERVICES.map((s) => `http-${s}`);
     const without = (keys, drop) => keys.filter((k) => !drop.includes(k));
     // toFar: travels node -> far end. Otherwise far end -> node.
     const send = (keys, toFar) => keys.map((key) => ({ key, toFar }));
+    const OFF = "not started";
 
     const base = {
       coord: "listening",
-      workers: WORKERS.map(ids),
-      clients: CLIENTS.map(() => "getId every 1s"),
-      show: [...allControl(), ...allDisc(), ...allData()],
-      dim: [],
+      gateway: "3 workers",
+      workers: ["ID 0", "ID 1", "ID 2"],
+      services: SERVICES.map(() => "running"),
+      buffers: [100, 100, 100],
+      show: [...allControl(), "disc", ...allData(), ...allHttp()],
       packets: [],
       msg: "",
       dead: [],
       frozen: []
     };
+    // before the gateway and the services exist
+    const early = { ...base, gateway: OFF, services: SERVICES.map(() => OFF), buffers: [0, 0, 0], show: allControl() };
+    // the gateway is up, but no service has started
+    const gatewayOnly = { ...early, show: [...allControl(), "disc"] };
 
     const steps = [
       {
-        ...base,
-        title: "Coordinator listens",
-        subtitle: "node coordinator.js",
-        workers: WORKERS.map(() => "not started"),
-        clients: CLIENTS.map(() => "not started"),
+        ...early,
+        title: "Coordinator starts",
+        subtitle: "podman compose up --build -d",
+        workers: WORKERS.map(() => OFF),
         show: [],
-        detail: "The coordinator binds 127.0.0.1:9000. It is the only address that workers and clients need to know in advance. If the port is already taken, it now exits with an error."
+        detail: "All containers use the same image and differ only in the command they run. The coordinator listens on port 9000 inside the compose network, where the others find it by the name \"coordinator\". Workers and gateway really start at about the same time; the diagram shows them one after another."
       },
       {
-        ...base,
-        title: "Workers start their own servers",
-        subtitle: "node worker.js 9100 … 9104",
-        workers: WORKERS.map(() => "listening, no ID"),
-        clients: CLIENTS.map(() => "not started"),
-        show: [],
-        detail: "Each worker is also a server: it listens on its own port for clients. It has no worker ID yet, so a getId now would be answered with \"Worker not ready\"."
-      },
-      {
-        ...base,
+        ...early,
         title: "Workers register",
         subtitle: "Worker → coordinator",
         workers: WORKERS.map(() => "registering"),
-        clients: CLIENTS.map(() => "not started"),
-        show: allControl(),
         packets: send(allControl(), true),
         msg: "register { pid, host, port }",
-        detail: "Each worker connects to port 9000 and sends register with its own host and port. That address is what clients will be given later."
+        detail: "Every container has its own IP address, so all three workers can use port 9100. Each one listens there and registers its own IP, which is what the gateway will be given later."
       },
       {
-        ...base,
+        ...early,
         title: "Coordinator assigns worker IDs",
         subtitle: "Lowest free ID, in registration order",
-        clients: CLIENTS.map(() => "not started"),
-        show: allControl(),
         packets: send(allControl(), false),
         msg: "assign { workerId, leaseMs: 3000 }",
-        detail: "The coordinator picks the lowest free ID and lends it for 3 seconds. The worker creates new Snowflake(workerId) and counts its lease from the moment it sent register. The diagram assumes the workers were started in port order."
+        detail: "The coordinator lends each worker an ID for 3 seconds, and the worker creates new Snowflake(workerId). The order is not guaranteed: worker-1 does not always get ID 0."
       },
       {
-        ...base,
+        ...early,
         title: "Workers ask to renew the lease",
         subtitle: "Heartbeat, every 1s",
-        clients: CLIENTS.map(() => "not started"),
-        show: allControl(),
         packets: send(allControl(), true),
         msg: "heartbeat { sentAt }",
-        detail: "Each heartbeat carries the time the worker sent it, read from the worker's own clock. The coordinator records when it arrived, and drops any worker it has not heard from for more than 3 seconds."
+        detail: "Each heartbeat carries the time the worker sent it, read from the worker's own clock. The coordinator drops any worker it has not heard from for more than 3 seconds."
       },
       {
-        ...base,
+        ...early,
         title: "Coordinator confirms the renewal",
-        subtitle: "New: heartbeats now get a reply",
+        subtitle: "Coordinator → worker",
         workers: WORKERS.map((w) => `ID ${w}, lease +3s`),
-        clients: CLIENTS.map(() => "not started"),
-        show: allControl(),
         packets: send(allControl(), false),
         msg: "heartbeatAck { sentAt }",
-        detail: "The coordinator echoes sentAt back, and the worker sets its lease to end at sentAt + 3s. Counting from the send time means the worker's lease always ends before the coordinator's, and an old reply cannot extend it."
+        detail: "The worker sets its lease to end at sentAt + 3s. Counting from the send time means the worker's lease always ends before the coordinator's. This keeps running in the background during every step that follows."
       },
       {
-        ...base,
-        title: "Clients ask who is available",
-        subtitle: "Client → coordinator",
-        clients: CLIENTS.map(() => "discovering"),
-        show: [...allControl(), ...allDisc()],
-        packets: send(allDisc(), true),
+        ...gatewayOnly,
+        title: "Gateway asks who is available",
+        subtitle: "Gateway → coordinator, every 2s",
+        gateway: "discovering",
+        packets: send(["disc"], true),
         msg: "listWorkers { requestId }",
-        detail: "Four clients connect to port 9000. They do not ask for IDs here. They only ask which workers exist, and repeat the question every 5 seconds."
+        detail: "Discovery used to be every client's job. Now only the gateway does it, so services never need to know about the coordinator or the workers."
       },
       {
-        ...base,
+        ...gatewayOnly,
         title: "Coordinator returns the list",
-        subtitle: "Discovery reply",
-        clients: CLIENTS.map(() => "knows 5 workers"),
-        show: [...allControl(), ...allDisc()],
-        packets: send(allDisc(), false),
-        msg: "workers [ {workerId, host, port} × 5 ]",
-        detail: "Every client receives the same list of five live workers."
+        subtitle: "Coordinator → gateway",
+        gateway: "knows 3 workers",
+        packets: send(["disc"], false),
+        msg: "workers [ {workerId, host, port} × 3 ]",
+        detail: "This is the coordinator's only part in serving IDs. It never sees an ID request."
+      },
+      {
+        ...gatewayOnly,
+        title: "Gateway connects to every worker",
+        subtitle: "One TCP connection each, kept open",
+        gateway: "3 connections",
+        show: [...allControl(), "disc", ...allData()],
+        detail: "The gateway is the only part published to your Mac, at localhost:8080. It speaks HTTP to services and newline-delimited JSON over TCP to workers."
       },
       {
         ...base,
-        title: "Clients connect to every worker",
-        subtitle: "4 clients × 5 workers = 20 connections",
-        clients: CLIENTS.map(() => "5 connections"),
-        detail: "Each client opens one TCP connection to each worker, skipping worker IDs it is already connected to. With the 5 worker and 4 client connections to the coordinator, that is 29 connections in total."
+        title: "Services ask for their first ID",
+        subtitle: "await ids.next() with an empty buffer",
+        services: SERVICES.map(() => "waiting, buffer empty"),
+        buffers: [0, 0, 0],
+        packets: send(allHttp(), true),
+        msg: "GET /ids?count=100",
+        detail: "Each service uses the idgen-client library, which fetches 100 IDs at a time. If many calls arrive while the buffer is empty, they all share this one request. orders-service and users-service are examples; client.js is your load tester."
       },
       {
         ...base,
-        title: "getId goes straight to workers",
-        subtitle: "Coordinator is not on this path",
+        title: "Gateway gives each batch to one worker",
+        subtitle: "Round-robin per batch, not per ID",
+        services: SERVICES.map(() => "waiting, buffer empty"),
+        buffers: [0, 0, 0],
         packets: send(allData(), true),
-        msg: "getId { requestId }",
-        detail: "Each client keeps its own round-robin position and sends 6 requests per second. With 5 workers, its first batch goes to IDs 0,1,2,3,4,0 and the next to 1,2,3,4,0,1."
+        msg: "getIds { count: 100, requestId }",
+        detail: "Three batches arrived, so each worker gets one. A whole batch comes from a single worker, which is why the load tester prints [1,1,1,1,1,1] for a while before the number changes."
       },
       {
         ...base,
-        title: "Workers reply with IDs",
-        subtitle: "Unique across all four clients",
+        title: "Workers generate the batch",
+        subtitle: "Worker → gateway",
+        services: SERVICES.map(() => "waiting, buffer empty"),
+        buffers: [0, 0, 0],
         packets: send(allData(), false),
-        msg: "id { requestId, id }",
-        detail: "Before every ID the worker checks its lease, and answers \"Lease expired\" if it has run out. A worker is one process with one Snowflake instance, so it never gives two clients the same ID. Each client's duplicate check only sees its own IDs, not those of the other three."
+        msg: "ids { requestId, ids: [ × 100 ] }",
+        detail: "The worker checks its lease once per batch, then calls nextId() 100 times. The IDs come back to back, so their sequence numbers count up: 0, 1, 2, 3…"
       },
       {
         ...base,
-        title: "A worker is killed",
-        subtitle: "Ctrl+C or kill -9 on :9102",
-        workers: ["ID 0", "ID 1", "dead, ID 2 held", "ID 3", "ID 4"],
-        clients: CLIENTS.map(() => "4 connections"),
-        show: without(base.show, ["control-2", ...dataTo(2)]),
-        dead: [2],
-        detail: "The OS closes the worker's sockets. The coordinator removes it at once but holds ID 2 until 3.5s after its last heartbeat (3s lease + 0.5s margin), because a lost connection does not prove the worker has stopped. Each client removes its connection and carries on with the other four."
+        title: "Services fill their buffers",
+        subtitle: "Gateway → service",
+        services: SERVICES.map(() => "buffer: 100"),
+        packets: send(allHttp(), false),
+        msg: "200 { ids: [ × 100 ] }",
+        detail: "The library stores the batch in memory and every waiting ids.next() call gets its ID. Services in other languages can call GET /id or GET /ids?count=N directly."
       },
       {
         ...base,
-        title: "A replacement joins",
-        subtitle: "node worker.js 9102, after the hold has ended",
-        workers: ["ID 0", "ID 1", "new, gets ID 2", "ID 3", "ID 4"],
-        clients: CLIENTS.map(() => "finds it in ≤ 5s"),
-        show: [...allControl(), ...allDisc(), ...without(allData(), dataTo(2))],
-        packets: send(["control-2"], true),
-        msg: "register → assign 2",
-        detail: "ID 2 is free again and is the lowest, so the new process gets it. Had it started during the hold, it would have received ID 5. Clients connect to it at their next discovery refresh."
+        title: "IDs now come from memory",
+        subtitle: "await ids.next() with no network call",
+        services: ["buffer: 45", "buffer: 70", "buffer: 60"],
+        buffers: [45, 70, 60],
+        detail: "Nothing is sent to the gateway while the buffer has enough IDs. An ID's timestamp is when its batch was generated, not when it was used. If a service crashes, its unused IDs are lost, which is harmless."
+      },
+      {
+        ...base,
+        title: "The buffer refills in the background",
+        subtitle: "Triggered when 20 IDs are left",
+        services: ["buffer: 20, refilling", "buffer: 50", "buffer: 40"],
+        buffers: [20, 50, 40],
+        packets: [...send(["http-0"], true), ...send(["data-0"], true)],
+        msg: "GET /ids?count=100 → getIds",
+        detail: "orders-service keeps using its last 20 IDs while the next batch is on its way, so its callers normally never wait. The gateway sends this batch to the next worker in turn."
+      },
+      {
+        ...base,
+        title: "A worker crashes",
+        subtitle: "worker-2 stops",
+        gateway: "2 workers",
+        workers: ["ID 0", "dead, ID 1 held", "ID 2"],
+        services: ["buffer: 100", "buffer: 40", "buffer: 30"],
+        buffers: [100, 40, 30],
+        show: without(base.show, ["control-1", "data-1"]),
+        dead: [1],
+        detail: "Its connections close, so the gateway stops using it at once and sends batches to the other two. The coordinator holds ID 1 until 3.5s after the last heartbeat (3s lease + 0.5s margin), because a lost connection does not prove the worker has stopped."
+      },
+      {
+        ...base,
+        title: "Podman restarts it",
+        subtitle: "restart: always",
+        workers: ["ID 0", "new, gets ID 3", "ID 2"],
+        services: ["buffer: 90", "buffer: 30", "buffer: 25"],
+        buffers: [90, 30, 25],
+        show: without(base.show, ["data-1"]),
+        packets: send(["control-1"], true),
+        msg: "register → assign 3",
+        detail: "ID 1 is still on hold, so the restarted worker gets the next free one, ID 3. The gateway finds it at its next refresh, within about 2s. A worker you stop yourself with podman kill stays down, because Podman treats that as deliberate."
       },
       {
         ...base,
         title: "A worker freezes",
-        subtitle: "kill -STOP on :9104",
-        workers: ["ID 0", "ID 1", "ID 2", "ID 3", "frozen"],
-        clients: CLIENTS.map(() => "some x (timeout)"),
-        show: without(base.show, ["control-4"]),
-        frozen: [4],
-        packets: send(dataTo(4), true),
-        msg: "getId → no reply",
-        detail: "It stops renewing, so its lease runs out while it is frozen. Client requests time out after 2s, and the client then closes that connection. After about 3 to 4 seconds the coordinator drops the worker too, and frees ID 4 once the lease and margin have passed."
+        subtitle: "podman pause worker-3",
+        gateway: "timeout, retrying",
+        workers: ["ID 0", "ID 3", "frozen"],
+        services: ["buffer: 80", "buffer: 20, refilling", "buffer: 22"],
+        buffers: [80, 20, 22],
+        show: without(base.show, ["control-2"]),
+        frozen: [2],
+        packets: [...send(["http-1"], true), ...send(["data-2"], true)],
+        msg: "getIds → no reply in 500ms",
+        detail: "The gateway gives up after 500ms, drops that connection and asks another worker, up to 3 attempts in total. The service only sees a slightly slower refill. Meanwhile the frozen worker's lease runs out, and the coordinator drops it."
       },
       {
         ...base,
         title: "The frozen worker wakes up",
-        subtitle: "kill -CONT — the lease prevents duplicates",
-        workers: ["ID 0", "ID 1", "ID 2", "ID 3", "lease expired"],
-        clients: CLIENTS.map(() => "4 connections"),
-        show: without(base.show, ["control-4", ...dataTo(4)]),
-        frozen: [4],
-        msg: "getId → Lease expired",
-        detail: "ID 4 may already belong to a new worker on another port. If the old one finds queued getId requests, it checks its lease first and refuses them. It then sees that the coordinator closed its connection, and exits."
+        subtitle: "The lease prevents duplicates",
+        gateway: "2 workers",
+        workers: ["ID 0", "ID 3", "lease expired, exits"],
+        services: ["buffer: 70", "buffer: 100", "buffer: 100"],
+        buffers: [70, 100, 100],
+        show: without(base.show, ["control-2", "data-2"]),
+        frozen: [2],
+        msg: "getIds → Lease expired",
+        detail: "Its ID may already belong to another worker. It checks its lease before generating anything, so it refuses any requests that were waiting. Then it exits, Podman restarts it, and it registers again as a new worker."
+      },
+      {
+        ...base,
+        title: "No workers are left",
+        subtitle: "Services live off their buffers",
+        gateway: "no workers",
+        workers: WORKERS.map(() => "dead"),
+        services: ["buffer: 15", "buffer: 8", "empty, next() fails"],
+        buffers: [15, 8, 0],
+        show: ["disc", ...allHttp()],
+        dead: [0, 1, 2],
+        packets: send(allHttp(), false),
+        msg: "503 { error: \"No workers available\" }",
+        detail: "ids.next() keeps working until the buffer is empty. After that, the library retries once after 200ms and then throws. It recovers without a restart as soon as a worker is back."
       },
       {
         ...base,
         title: "The coordinator dies",
-        subtitle: "Current code: the workers exit too",
+        subtitle: "Workers and gateway exit too",
         coord: "dead",
+        gateway: "exits",
         workers: WORKERS.map(() => "exits"),
-        clients: CLIENTS.map(() => "all x"),
+        services: ["buffer: 60", "buffer: 45", "buffer: 30"],
+        buffers: [60, 45, 30],
         show: [],
-        dead: ["coord", 0, 1, 2, 3, 4],
-        detail: "worker.js calls process.exit(0) when it loses the coordinator. Clients log \"still using known workers\", but those workers are gone, so ID generation stops. With leases in place, workers could now safely keep serving until their lease ends and try to reconnect. That is not implemented yet."
+        dead: ["coord", "gateway", 0, 1, 2],
+        detail: "Workers and gateway exit when they lose the coordinator, and Podman restarts everything that exited. Buffers can cover a short gap. Not solved yet: a restarted coordinator has forgotten which IDs were in use, so it could reassign one while a frozen worker still holds a valid lease."
       }
     ];
 
@@ -384,7 +448,7 @@
 
     const paintNode = (node, state, text) => {
       node.sub.textContent = text;
-      const color = state === "dead" ? "dead" : state === "frozen" ? "frozen" : text === "not started" ? "off" : node.color;
+      const color = state === "dead" ? "dead" : state === "frozen" ? "frozen" : text === OFF ? "off" : node.color;
       node.rect.setAttribute("fill", `var(--${color})`);
     };
 
@@ -429,13 +493,16 @@
         const state = step.dead.includes(w) ? "dead" : step.frozen.includes(w) ? "frozen" : "";
         paintNode(node, state, step.workers[w]);
       });
-      clientNodes.forEach((node, c) => paintNode(node, "", step.clients[c]));
+      paintNode(gatewayNode, step.dead.includes("gateway") ? "dead" : "", step.gateway);
+      serviceNodes.forEach((node, s) => {
+        paintNode(node, "", step.services[s]);
+        node.bar.setAttribute("width", node.barWidth * Math.min(step.buffers[s] / BATCH, 1));
+      });
 
       const active = new Set(step.packets.map((p) => p.key));
       for (const [key, edge] of Object.entries(edges)) {
         const visible = step.show.includes(key);
-        const quiet = key.startsWith("data-") ? 0.28 : 0.45;
-        edge.line.setAttribute("opacity", !visible ? 0 : active.has(key) ? 0.9 : quiet);
+        edge.line.setAttribute("opacity", !visible ? 0 : active.has(key) ? 0.9 : 0.4);
       }
 
       bubble.setAttribute("opacity", step.msg ? 1 : 0);
@@ -443,7 +510,7 @@
       if (step.msg) {
         const width = step.msg.length * 7.9 + 24;
         bubbleRect.setAttribute("width", width);
-        bubbleRect.setAttribute("x", 368 - width / 2);
+        bubbleRect.setAttribute("x", 415 - width / 2);
       }
 
       animate(step.packets);

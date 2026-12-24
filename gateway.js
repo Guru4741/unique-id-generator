@@ -6,6 +6,8 @@ const DISCOVERY_TIMEOUT_MS = 2000;
 const WORKER_TIMEOUT_MS = 500;
 const REFRESH_INTERVAL_MS = 2000;
 const MAX_ATTEMPTS = 3;
+const MAX_BATCH = 1000;
+
 
 const coord = new IPC(COORD_PORT, COORD_HOST);
 const workerConns = []; // { workerId, ipc }
@@ -14,7 +16,7 @@ let nextWorker = 0;
 let nextRequestID = 0;
 
 // Sends a message and resolves with the reply that has the same requestId
-const request = (ipc, type, timeoutMs) =>
+const request = (ipc, type, timeoutMs, data = {}) =>
   new Promise((resolve, reject) => {
     const requestId = nextRequestID++;
     const timer = setTimeout(() => {
@@ -25,7 +27,7 @@ const request = (ipc, type, timeoutMs) =>
     }, timeoutMs);
 
     pendingRequests.set(requestId, { resolve, reject, timer });
-    ipc.send({ type, requestId });
+    ipc.send({ ...data, type, requestId });
   });
 
 const handleReply = (message) => {
@@ -74,37 +76,36 @@ const refreshWorkers = async () => {
   }
 };
 
-const getIDOnce = async () => {
-  if (workerConns.length === 0) throw new Error("No workers available");
-
-  nextWorker = nextWorker % workerConns.length;
-  const worker = workerConns[nextWorker];
-  nextWorker = (nextWorker + 1) % workerConns.length;
-
-  try {
-    const { id } = await request(worker.ipc, "getId", WORKER_TIMEOUT_MS);
-    return id;
-  } catch (err) {
-    if (err.timedOut) {
-      removeWorker(worker); // so the retry can't pick it again
-      worker.ipc.close();
-    }
-    throw err;
-  }
-};
-
-const getID = async () => {
-  let lastError;
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+const getIDsOnce = async (count) => {
+    if (workerConns.length === 0) throw new Error("No workers available");
+  
+    nextWorker = nextWorker % workerConns.length;
+    const worker = workerConns[nextWorker];
+    nextWorker = (nextWorker + 1) % workerConns.length;
+  
     try {
-      return await getIDOnce();
+      const { ids } = await request(worker.ipc, "getIds", WORKER_TIMEOUT_MS, { count });
+      return ids;
     } catch (err) {
-      lastError = err;
+      if (err.timedOut) {
+        removeWorker(worker); // so the retry can't pick it again
+        worker.ipc.close();
+      }
+      throw err;
     }
-  }
-  throw lastError;
-};
-
+  };
+  
+  const getIDs = async (count) => {
+    let lastError;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      try {
+        return await getIDsOnce(count);
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError;
+  };
 // --- coordinator ---
 coord.on("message", handleReply);
 
@@ -136,16 +137,24 @@ const sendJson = (res, status, body) => {
 };
 
 const server = http.createServer(async (req, res) => {
-  if (req.method !== "GET" || req.url !== "/id") {
-    return sendJson(res, 404, { error: "Not found" });
-  }
-
-  try {
-    sendJson(res, 200, { id: await getID() });
-  } catch (err) {
-    sendJson(res, 503, { error: err.message });
-  }
-});
+    const [path, query] = req.url.split("?");
+  
+    if (req.method !== "GET" || (path !== "/id" && path !== "/ids")) {
+      return sendJson(res, 404, { error: "Not found" });
+    }
+  
+    const count = path === "/id" ? 1 : Number(new URLSearchParams(query).get("count"));
+    if (!Number.isInteger(count) || count < 1 || count > MAX_BATCH) {
+      return sendJson(res, 400, { error: `count must be between 1 and ${MAX_BATCH}` });
+    }
+  
+    try {
+      const ids = await getIDs(count);
+      sendJson(res, 200, path === "/id" ? { id: ids[0] } : { ids });
+    } catch (err) {
+      sendJson(res, 503, { error: err.message });
+    }
+  });
 
 server.listen(HTTP_PORT, LISTEN_HOST, () => {
   console.log(`Gateway listening on ${HTTP_PORT}`);

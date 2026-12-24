@@ -1,4 +1,6 @@
 const IPC = require("./ipc");
+const { LISTEN_HOST, COORD_PORT } = require("./config");
+
 
 const MAX_WORKER_ID = 1023;
 const HEARTBEAT_INTERVAL_MS = 1000;
@@ -20,13 +22,13 @@ const allocateWorkerId = () => {
   return null;
 };
 
-const ipc = new IPC(9000);
+const ipc = new IPC(COORD_PORT, LISTEN_HOST);
 ipc.on("error", (err) => {
   console.error(`Coordinator listen error: ${err.message}`);
   process.exit(1);
 });
 ipc.listen();
-console.log("Coordinator listening on 9000");
+console.log(`Coordinator listening on ${COORD_PORT}`);
 
 setInterval(() => {
 //   const now = Date.now();
@@ -80,11 +82,11 @@ ipc.on("connection", (conn) => {
     const index = workers.indexOf(conn);
     if (index !== -1) workers.splice(index, 1);
 
+    if (conn.workerId === undefined) return;
     const freeAt = conn.lastHeartbeat + LEASE_MS + LEASE_MARGIN_MS;
     const delay = Math.max(0, freeAt - performance.now());
     console.log(`Worker ${conn.workerId} disconnected, ID held for ${Math.round(delay)}ms`);
-  
-    // if (conn.workerId === undefined) return;
+      
     // usedWorkerIds.delete(conn.workerId);
     // console.log(`Worker ${conn.workerId} disconnected, ID freed`);
     setTimeout(() => {

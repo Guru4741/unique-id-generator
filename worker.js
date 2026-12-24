@@ -1,7 +1,9 @@
 const IPC = require("./ipc");
 const Snowflake = require("./index");
 
-const WORKER_PORT = Number(process.argv[2] || 9100);
+// const WORKER_PORT = Number(process.argv[2] || 9100);
+const { LISTEN_HOST, ADVERTISE_HOST, COORD_HOST, COORD_PORT, WORKER_PORT } = require("./config");
+
 const HEARTBEAT_INTERVAL_MS = 1000;
 
 let generator = null;
@@ -12,7 +14,7 @@ let leaseExpiresAt = 0;
 let registeredAt = 0;
 
 // --- serve clients ---
-const server = new IPC(WORKER_PORT, "127.0.0.1");
+const server = new IPC(WORKER_PORT, LISTEN_HOST);
 server.listen();
 console.log(`Worker listening for clients on ${WORKER_PORT}`);
 
@@ -38,14 +40,14 @@ server.on("connection", (client) => {
 });
 
 // --- register with coordinator ---
-const coord = new IPC(9000, "127.0.0.1");
+const coord = new IPC(COORD_PORT, COORD_HOST);
 
 coord.on("connected", () => {
   registeredAt = performance.now();
   coord.send({
     type: "register",
     pid: process.pid,
-    host: "127.0.0.1",
+    host: ADVERTISE_HOST,
     port: WORKER_PORT,
   });
 });
@@ -59,6 +61,10 @@ coord.on("message", (message) => {
 
     clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
+        if (performance.now() >= leaseExpiresAt) {
+            console.log("Lease expired, exiting");
+            process.exit(1);
+        }        
       coord.send({ type: "heartbeat", sentAt: performance.now() });
     }, HEARTBEAT_INTERVAL_MS);
   }

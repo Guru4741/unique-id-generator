@@ -1,0 +1,23 @@
+x-idgen: &idgen
+  build: .
+  image: localhost/idgen
+  init: true
+  restart: always
+  environment:
+    LISTEN_HOST: 0.0.0.0
+    COORD_HOST: coordinator
+
+services:
+  coordinator:
+    <<: *idgen
+    command: ["node", "coordinator.js"]
+
+  worker:
+    <<: *idgen
+    command: ["node", "worker.js"]
+    depends_on: [coordinator]
+
+  client:
+    <<: *idgen
+    command: ["node", "client.js"]
+    depends_on: [coordinator]

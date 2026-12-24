@@ -1,8 +1,7 @@
 const IPC = require("./ipc");
+const { COORD_HOST, COORD_PORT } = require("./config");
 
 const EPOCH = 1288834974657n;
-const COORD_HOST = "127.0.0.1";
-const COORD_PORT = 9000;
 const TIMEOUT_MS = 2000;
 
 const decodeID = (id) => {
@@ -158,7 +157,9 @@ coord.on("connected", async () => {
 
 coord.on("disconnected", () => {
   // Option B: ID traffic can continue on existing worker connections
-  console.log("Coordinator gone — still using known workers");
+//   console.log("Coordinator gone — still using known workers");
+    console.log("Coordinator gone, exiting");
+    process.exit(1);
 });
 
 coord.on("connectionError", (err) => {

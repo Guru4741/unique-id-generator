@@ -30,11 +30,16 @@
 
 const IPC = require("./ipc");
 const Snowflake = require("./index");
+const { type } = require("node:os");
 
 // const SOCKET_PATH = "/tmp/idgen.sock";
 
+const HEARTBEAT_INTERVAL_MS = 1000;
+const HEARTBEAT_TIMEOUT_MS = 3 * HEARTBEAT_INTERVAL_MS;
+
 const ipc = new IPC(9000, "127.0.0.1");
 let generator = null;
+let heartbeatTimer = null;
 
 ipc.on("connected", () => {
     ipc.send({type: "register", pid: process.pid });
@@ -44,6 +49,13 @@ ipc.on("message", (message) => {
     if (message.type === "assign") {
         generator = new Snowflake(message.workerId);
         console.log(`Assigned worker ID ${message.workerId} (pid ${process.pid})`);
+
+        setInterval(() => {
+            ipc.send({type: "heartbeat"})
+        }, HEARTBEAT_INTERVAL_MS);
+
+
+
         return;
     }
 
@@ -53,6 +65,7 @@ ipc.on("message", (message) => {
 })
 
 ipc.on("disconnected", () => {
+    clearInterval(heartbeatTimer);
     console.log("Disconnected from coordinator, exiting");
     process.exit(0);    
 })

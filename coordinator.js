@@ -11,6 +11,9 @@ const EPOCH = 1288834974657n;
 const TIMEOUT_MS = 2000;
 const RESPAWN_DELAY_MS = 500;
 
+const HEARTBEAT_INTERVAL_MS = 1000;
+const HEARTBEAT_TIMEOUT_MS = 3 * HEARTBEAT_INTERVAL_MS;
+
 // const decodeID = (id) => {
 //     const n = BigInt(id);
 //     return {
@@ -86,14 +89,29 @@ const allocateWorkerId = () => {
     return null;
 }
 
+setInterval(() => {
+    const now = Date.now();
+    for (const worker of [...workers]) {
+        if (now - worker.lastHeartbeat > HEARTBEAT_TIMEOUT_MS) {
+            console.log(`Worker ${worker.workerId} missed heartbeats, disconnecting`);
+            worker.close();
+        }
+    }
+}, HEARTBEAT_INTERVAL_MS);
 
 ipc.on("connection", (worker) => {
     worker.on("message", (message) => {
         if (message.type === "register") {
             worker.workerId = allocateWorkerId();
+            worker.lastHeartbeat = Date.now();
             worker.send({ type: "assign", workerId: worker.workerId });
             workers.push(worker);
             console.log(`Worker ${worker.workerId} registered (pid ${message.pid})`);
+            return;
+          }
+
+          if (message.type === "heartbeat") {
+            worker.lastHeartbeat = Date.now();
             return;
           }
 

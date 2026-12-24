@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ID generator — IPC handshake flow</title>
+  <style>
+    :root {
+      --bg: #f4f2ee;
+      --ink: #1a1a1a;
+      --muted: #5c5c5c;
+      --card: #ffffff;
+      --border: #d4d0c8;
+      --coord: #1d4e89;
+      --worker: #5b2a86;
+      --path: #0f6e6e;
+      --pipe: #8a857c;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.45;
+    }
+
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 28px 20px 48px;
+    }
+
+    h1 {
+      font-family: "IBM Plex Serif", Georgia, serif;
+      font-weight: 500;
+      font-size: 1.6rem;
+      margin: 0 0 6px;
+    }
+
+    .lede {
+      color: var(--muted);
+      margin: 0 0 20px;
+      max-width: 42rem;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    button {
+      font: inherit;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      padding: 8px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) { border-color: var(--ink); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button.primary {
+      background: var(--ink);
+      color: var(--bg);
+      border-color: var(--ink);
+    }
+
+    .step-label {
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      margin-left: 4px;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 10px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .swatch {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+
+    .swatch.coord { background: var(--coord); }
+    .swatch.worker { background: var(--worker); }
+    .swatch.path { background: var(--path); }
+
+    .stage {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      margin-bottom: 14px;
+    }
+
+    .stage svg { display: block; width: 100%; height: auto; }
+
+    .detail {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin: 0;
+    }
+
+    .meta h2 {
+      font-size: 1.15rem;
+      font-weight: 500;
+      margin: 0 0 2px;
+    }
+
+    .meta .sub {
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin: 0 0 12px;
+    }
+
+    .node-title { fill: #fff; font-size: 15px; font-weight: 500; }
+    .node-sub { fill: rgba(255,255,255,0.75); font-size: 12px; }
+    .node-state { fill: #fff; font-size: 13px; }
+    .path-label { fill: #fff; font-size: 13px; }
+    .msg-label { fill: var(--ink); font-size: 13px; font-weight: 500; }
+
+    @media (prefers-reduced-motion: reduce) {
+      #pkt { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>IPC handshake flow</h1>
+    <p class="lede">
+      Step through how coordinator and worker meet on <code>/tmp/idgen.sock</code>,
+      then exchange register / assign / next / id. Open this file in a browser.
+    </p>
+
+    <div class="controls">
+      <button type="button" id="prev">Back</button>
+      <button type="button" class="primary" id="next">Next step</button>
+      <span class="step-label" id="stepLabel">1 / 8</span>
+    </div>
+
+    <div class="meta">
+      <h2 id="title">Coordinator listens</h2>
+      <p class="sub" id="subtitle">Creates the socket file</p>
+    </div>
+
+    <div class="legend">
+      <span><span class="swatch coord"></span>Coordinator</span>
+      <span><span class="swatch worker"></span>Worker</span>
+      <span><span class="swatch path"></span>Socket path</span>
+    </div>
+
+    <div class="stage" role="img" aria-labelledby="title subtitle">
+      <svg viewBox="0 0 736 280" aria-hidden="true">
+        <rect x="268" y="8" width="200" height="36" rx="6" fill="var(--path)" />
+        <text class="path-label" x="368" y="31" text-anchor="middle">/tmp/idgen.sock</text>
+
+        <rect x="40" y="80" width="200" height="120" rx="8" fill="var(--coord)" />
+        <text class="node-title" x="140" y="112" text-anchor="middle">Coordinator</text>
+        <text class="node-sub" x="140" y="136" text-anchor="middle">ipc.listen()</text>
+        <text class="node-state" id="coordState" x="140" y="168" text-anchor="middle">waiting</text>
+
+        <rect x="496" y="80" width="200" height="120" rx="8" fill="var(--worker)" />
+        <text class="node-title" x="596" y="112" text-anchor="middle">Worker</text>
+        <text class="node-sub" x="596" y="136" text-anchor="middle">ipc.connect()</text>
+        <text class="node-state" id="workerState" x="596" y="168" text-anchor="middle">not started</text>
+
+        <path id="pipe" d="M240 140 H496" fill="none" stroke="var(--pipe)" stroke-width="2" stroke-dasharray="6 6" opacity="0.25" />
+
+        <g id="bubble" opacity="0">
+          <rect x="300" y="200" width="136" height="40" rx="6" fill="var(--card)" stroke="var(--ink)" stroke-width="1" />
+          <text class="msg-label" id="msgText" x="368" y="225" text-anchor="middle">register</text>
+        </g>
+
+        <circle id="pkt" r="7" fill="var(--ink)" opacity="0" />
+      </svg>
+    </div>
+
+    <p class="detail" id="detail">
+      Coordinator calls listen(). That creates the Unix socket file at SOCKET_PATH. No worker is connected yet.
+    </p>
+  </main>
+
+  <script>
+    const steps = [
+      {
+        title: "Coordinator listens",
+        subtitle: "Creates the socket file",
+        coord: "listening",
+        worker: "not started",
+        pipe: 0.25,
+        msg: "",
+        detail: "Coordinator calls listen(). That creates the Unix socket file at SOCKET_PATH. No worker is connected yet.",
+        from: null
+      },
+      {
+        title: "Worker dials the path",
+        subtitle: "connect() to same path",
+        coord: "accepting…",
+        worker: "connecting…",
+        pipe: 0.25,
+        msg: "",
+        detail: "Worker calls connect(SOCKET_PATH). Same path means “find the process listening here,” not “share one data pipe.”",
+        from: null
+      },
+      {
+        title: "OS accepts the call",
+        subtitle: "Two events, one socket",
+        coord: 'emit "connection"',
+        worker: 'emit "connected"',
+        pipe: 1,
+        msg: "",
+        detail: "Kernel accepts. Coordinator: new IPC + attach(socket) → emit \"connection\". Worker: socket connect → attach → emit \"connected\". Same session, two ends.",
+        from: null
+      },
+      {
+        title: "Worker registers",
+        subtitle: "App message on the pipe",
+        coord: "got register",
+        worker: "send register",
+        pipe: 1,
+        msg: "register",
+        detail: "Worker handler for \"connected\" sends { type: \"register\", pid }. That is your protocol, not a Node built-in.",
+        from: "worker"
+      },
+      {
+        title: "Coordinator assigns",
+        subtitle: "Allocates snowflake workerId",
+        coord: "send assign",
+        worker: "awaiting assign",
+        pipe: 1,
+        msg: "assign",
+        detail: "On that connection’s \"message\", type register → allocateWorkerId(), workers.push(conn), send { type: \"assign\", workerId }.",
+        from: "coord"
+      },
+      {
+        title: "Worker ready",
+        subtitle: "Builds Snowflake",
+        coord: "in workers[]",
+        worker: "generator ready",
+        pipe: 1,
+        msg: "",
+        detail: "Worker receives assign, sets generator = new Snowflake(workerId). Handshake done. IDs are not generated yet.",
+        from: null
+      },
+      {
+        title: "getID → next → id",
+        subtitle: "Request / response",
+        coord: "send next",
+        worker: "send id",
+        pipe: 1,
+        msg: "next → id",
+        detail: "Later getID() round-robins a worker, send { type: \"next\", requestId }. Worker replies { type: \"id\", requestId, id }. pendingRequests matches the Promise.",
+        from: "both"
+      },
+      {
+        title: "Five workers, one path",
+        subtitle: "One address, five pipes",
+        coord: "5 connections",
+        worker: "W0…W4",
+        pipe: 1,
+        msg: "",
+        detail: "All workers use the same SOCKET_PATH only as the listen address. Each connect() gets its own net.Socket (and its own IPC wrapper). No shared bandwidth pipe — traffic is per-connection.",
+        from: null
+      }
+    ];
+
+    let i = 0;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const els = {
+      title: document.getElementById("title"),
+      subtitle: document.getElementById("subtitle"),
+      detail: document.getElementById("detail"),
+      stepLabel: document.getElementById("stepLabel"),
+      coord: document.getElementById("coordState"),
+      worker: document.getElementById("workerState"),
+      pipe: document.getElementById("pipe"),
+      bubble: document.getElementById("bubble"),
+      msg: document.getElementById("msgText"),
+      pkt: document.getElementById("pkt"),
+      prev: document.getElementById("prev"),
+      next: document.getElementById("next")
+    };
+
+    function paint() {
+      const s = steps[i];
+      els.title.textContent = s.title;
+      els.subtitle.textContent = s.subtitle;
+      els.detail.textContent = s.detail;
+      els.stepLabel.textContent = `${i + 1} / ${steps.length}`;
+      els.coord.textContent = s.coord;
+      els.worker.textContent = s.worker;
+      els.pipe.setAttribute("opacity", String(s.pipe));
+      els.bubble.setAttribute("opacity", s.msg ? "1" : "0");
+      els.msg.textContent = s.msg || "";
+      els.prev.disabled = i === 0;
+      els.next.disabled = i === steps.length - 1;
+
+      if (!s.from || reduce) {
+        els.pkt.setAttribute("opacity", "0");
+        return;
+      }
+
+      els.pkt.setAttribute("opacity", "1");
+      if (s.from === "both") {
+        els.pkt.setAttribute("cx", "368");
+        els.pkt.setAttribute("cy", "140");
+        return;
+      }
+
+      const start = s.from === "worker" ? 496 : 240;
+      const end = s.from === "worker" ? 240 : 496;
+      els.pkt.setAttribute("cx", String(start));
+      els.pkt.setAttribute("cy", "140");
+      const anim = els.pkt.animate(
+        [{ cx: start }, { cx: end }],
+        { duration: 700, easing: "ease-in-out", fill: "forwards" }
+      );
+      anim.onfinish = () => els.pkt.setAttribute("cx", String(end));
+    }
+
+    els.prev.addEventListener("click", () => { if (i > 0) { i -= 1; paint(); } });
+    els.next.addEventListener("click", () => { if (i < steps.length - 1) { i += 1; paint(); } });
+    paint();
+  </script>
+</body>
+</html>

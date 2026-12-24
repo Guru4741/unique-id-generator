@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ID generator — IPC handshake flow</title>
+  <title>ID generator — discovery and direct-to-worker flow</title>
   <style>
     :root {
       --bg: #f4f2ee;
@@ -13,8 +13,13 @@
       --border: #d4d0c8;
       --coord: #1d4e89;
       --worker: #5b2a86;
-      --path: #0f6e6e;
-      --pipe: #8a857c;
+      --client: #0f6e6e;
+      --control: #1d4e89;
+      --discovery: #b7791f;
+      --data: #0f6e6e;
+      --dead: #a4262c;
+      --frozen: #8a6d1d;
+      --off: #a8a39a;
     }
 
     * { box-sizing: border-box; }
@@ -27,11 +32,7 @@
       line-height: 1.45;
     }
 
-    main {
-      max-width: 760px;
-      margin: 0 auto;
-      padding: 28px 20px 48px;
-    }
+    main { max-width: 860px; margin: 0 auto; padding: 28px 20px 48px; }
 
     h1 {
       font-family: "IBM Plex Serif", Georgia, serif;
@@ -40,19 +41,9 @@
       margin: 0 0 6px;
     }
 
-    .lede {
-      color: var(--muted);
-      margin: 0 0 20px;
-      max-width: 42rem;
-    }
+    .lede { color: var(--muted); margin: 0 0 20px; }
 
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-      margin-bottom: 16px;
-    }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 16px; }
 
     button {
       font: inherit;
@@ -66,277 +57,368 @@
 
     button:hover:not(:disabled) { border-color: var(--ink); }
     button:disabled { opacity: 0.4; cursor: not-allowed; }
-    button.primary {
-      background: var(--ink);
-      color: var(--bg);
-      border-color: var(--ink);
-    }
+    button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 
-    .step-label {
-      font-variant-numeric: tabular-nums;
-      color: var(--muted);
-      margin-left: 4px;
-    }
+    .step-label { font-variant-numeric: tabular-nums; color: var(--muted); margin-left: 4px; }
 
-    .legend {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 14px;
-      margin-bottom: 10px;
-      font-size: 0.9rem;
-      color: var(--muted);
-    }
+    h2 { font-size: 1.15rem; font-weight: 500; margin: 0 0 2px; }
+    .sub { color: var(--muted); font-size: 0.92rem; margin: 0 0 12px; }
 
-    .swatch {
-      display: inline-block;
-      width: 10px;
-      height: 10px;
-      border-radius: 2px;
-      margin-right: 6px;
-      vertical-align: middle;
-    }
+    .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 10px; font-size: 0.88rem; color: var(--muted); }
+    .swatch { display: inline-block; width: 18px; height: 4px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 
-    .swatch.coord { background: var(--coord); }
-    .swatch.worker { background: var(--worker); }
-    .swatch.path { background: var(--path); }
-
-    .stage {
+    .stage, .detail {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 8px;
-      margin-bottom: 14px;
     }
 
+    .stage { padding: 8px; margin-bottom: 14px; }
     .stage svg { display: block; width: 100%; height: auto; }
+    .detail { padding: 14px 16px; margin: 0; }
 
-    .detail {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px 16px;
-      margin: 0;
-    }
-
-    .meta h2 {
-      font-size: 1.15rem;
-      font-weight: 500;
-      margin: 0 0 2px;
-    }
-
-    .meta .sub {
-      color: var(--muted);
-      font-size: 0.92rem;
-      margin: 0 0 12px;
-    }
-
-    .node-title { fill: #fff; font-size: 15px; font-weight: 500; }
-    .node-sub { fill: rgba(255,255,255,0.75); font-size: 12px; }
-    .node-state { fill: #fff; font-size: 13px; }
-    .path-label { fill: #fff; font-size: 13px; }
-    .msg-label { fill: var(--ink); font-size: 13px; font-weight: 500; }
-
-    @media (prefers-reduced-motion: reduce) {
-      #pkt { display: none !important; }
-    }
+    .node-title { fill: #fff; font-size: 14px; font-weight: 600; }
+    .node-sub { fill: rgba(255, 255, 255, 0.85); font-size: 12px; }
+    .msg-label { fill: var(--ink); font-size: 13px; font-weight: 500; font-family: ui-monospace, Menlo, monospace; }
+    .col-label { fill: var(--muted); font-size: 12px; }
   </style>
 </head>
 <body>
   <main>
-    <h1>IPC handshake flow</h1>
+    <h1>Discovery and direct-to-worker flow</h1>
     <p class="lede">
-      Step through how coordinator and worker meet on <code>/tmp/idgen.sock</code>,
-      then exchange register / assign / next / id. Open this file in a browser.
+      One coordinator on <code>127.0.0.1:9000</code>, five workers on ports 9100–9104, four clients.
+      The coordinator hands out worker IDs and the worker list. ID requests go straight from client to worker.
     </p>
 
     <div class="controls">
       <button type="button" id="prev">Back</button>
       <button type="button" class="primary" id="next">Next step</button>
-      <span class="step-label" id="stepLabel">1 / 8</span>
+      <button type="button" id="replay">Replay</button>
+      <span class="step-label" id="stepLabel"></span>
     </div>
 
-    <div class="meta">
-      <h2 id="title">Coordinator listens</h2>
-      <p class="sub" id="subtitle">Creates the socket file</p>
-    </div>
+    <h2 id="title"></h2>
+    <p class="sub" id="subtitle"></p>
 
     <div class="legend">
-      <span><span class="swatch coord"></span>Coordinator</span>
-      <span><span class="swatch worker"></span>Worker</span>
-      <span><span class="swatch path"></span>Socket path</span>
+      <span><span class="swatch" style="background: var(--control)"></span>Register / heartbeat</span>
+      <span><span class="swatch" style="background: var(--discovery)"></span>Discovery</span>
+      <span><span class="swatch" style="background: var(--data)"></span>Direct ID traffic</span>
+      <span><span class="swatch" style="background: var(--dead)"></span>Dead</span>
+      <span><span class="swatch" style="background: var(--frozen)"></span>Frozen</span>
     </div>
 
     <div class="stage" role="img" aria-labelledby="title subtitle">
-      <svg viewBox="0 0 736 280" aria-hidden="true">
-        <rect x="268" y="8" width="200" height="36" rx="6" fill="var(--path)" />
-        <text class="path-label" x="368" y="31" text-anchor="middle">/tmp/idgen.sock</text>
-
-        <rect x="40" y="80" width="200" height="120" rx="8" fill="var(--coord)" />
-        <text class="node-title" x="140" y="112" text-anchor="middle">Coordinator</text>
-        <text class="node-sub" x="140" y="136" text-anchor="middle">ipc.listen()</text>
-        <text class="node-state" id="coordState" x="140" y="168" text-anchor="middle">waiting</text>
-
-        <rect x="496" y="80" width="200" height="120" rx="8" fill="var(--worker)" />
-        <text class="node-title" x="596" y="112" text-anchor="middle">Worker</text>
-        <text class="node-sub" x="596" y="136" text-anchor="middle">ipc.connect()</text>
-        <text class="node-state" id="workerState" x="596" y="168" text-anchor="middle">not started</text>
-
-        <path id="pipe" d="M240 140 H496" fill="none" stroke="var(--pipe)" stroke-width="2" stroke-dasharray="6 6" opacity="0.25" />
-
-        <g id="bubble" opacity="0">
-          <rect x="300" y="200" width="136" height="40" rx="6" fill="var(--card)" stroke="var(--ink)" stroke-width="1" />
-          <text class="msg-label" id="msgText" x="368" y="225" text-anchor="middle">register</text>
-        </g>
-
-        <circle id="pkt" r="7" fill="var(--ink)" opacity="0" />
-      </svg>
+      <svg id="svg" viewBox="0 0 736 530" aria-hidden="true"></svg>
     </div>
 
-    <p class="detail" id="detail">
-      Coordinator calls listen(). That creates the Unix socket file at SOCKET_PATH. No worker is connected yet.
-    </p>
+    <p class="detail" id="detail"></p>
   </main>
 
   <script>
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.getElementById("svg");
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const WORKERS = [0, 1, 2, 3, 4];
+    const CLIENTS = [0, 1, 2, 3];
+
+    const make = (tag, attrs = {}, parent = svg) => {
+      const el = document.createElementNS(NS, tag);
+      for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+      parent.appendChild(el);
+      return el;
+    };
+
+    // ---- layout ----
+    const coordBox = { x: 268, y: 12, w: 200, h: 76 };
+    const clientBox = (c) => ({ x: 16, y: 150 + c * 100, w: 164, h: 56 });
+    const workerBox = (w) => ({ x: 556, y: 136 + w * 80, w: 164, h: 56 });
+    const midY = (box) => box.y + box.h / 2;
+
+    // every edge is stored as [node end, far end]
+    const edges = {};
+    const addEdge = (key, from, to, color) => {
+      const line = make("line", {
+        x1: from[0], y1: from[1], x2: to[0], y2: to[1],
+        stroke: `var(--${color})`, "stroke-width": 1.5, opacity: 0
+      });
+      edges[key] = { from, to, line };
+    };
+
+    for (const w of WORKERS) for (const c of CLIENTS) {
+      addEdge(`data-${c}-${w}`, [180, midY(clientBox(c))], [556, midY(workerBox(w))], "data");
+    }
+    for (const w of WORKERS) addEdge(`control-${w}`, [556, midY(workerBox(w))], [468, 58], "control");
+    for (const c of CLIENTS) addEdge(`disc-${c}`, [180, midY(clientBox(c))], [268, 58], "discovery");
+
+    const addNode = (box, color, title) => {
+      const group = make("g");
+      const rect = make("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: 8, fill: `var(--${color})` }, group);
+      const name = make("text", { class: "node-title", x: box.x + box.w / 2, y: box.y + box.h / 2 - 5, "text-anchor": "middle" }, group);
+      const sub = make("text", { class: "node-sub", x: box.x + box.w / 2, y: box.y + box.h / 2 + 15, "text-anchor": "middle" }, group);
+      name.textContent = title;
+      return { group, rect, name, sub, color };
+    };
+
+    const coordNode = addNode(coordBox, "coord", "Coordinator :9000");
+    const workerNodes = WORKERS.map((w) => addNode(workerBox(w), "worker", `Worker :${9100 + w}`));
+    const clientNodes = CLIENTS.map((c) => addNode(clientBox(c), "client", `Client ${c + 1}`));
+
+    make("text", { class: "col-label", x: 98, y: 516, "text-anchor": "middle" }).textContent = "4 × node client.js";
+    make("text", { class: "col-label", x: 638, y: 524, "text-anchor": "middle" }).textContent = "5 × node worker.js <port>";
+
+    const bubble = make("g");
+    const bubbleRect = make("rect", { y: 100, height: 28, rx: 6, fill: "var(--card)", stroke: "var(--ink)" }, bubble);
+    const bubbleText = make("text", { class: "msg-label", x: 368, y: 119, "text-anchor": "middle" }, bubble);
+    const packetLayer = make("g");
+
+    // ---- helpers for steps ----
+    const ids = (w) => `ID ${w}`;
+    const allControl = () => WORKERS.map((w) => `control-${w}`);
+    const allDisc = () => CLIENTS.map((c) => `disc-${c}`);
+    const allData = () => CLIENTS.flatMap((c) => WORKERS.map((w) => `data-${c}-${w}`));
+    const dataTo = (w) => CLIENTS.map((c) => `data-${c}-${w}`);
+    const without = (keys, drop) => keys.filter((k) => !drop.includes(k));
+    // toFar: travels node -> far end. Otherwise far end -> node.
+    const send = (keys, toFar) => keys.map((key) => ({ key, toFar }));
+
+    const base = {
+      coord: "listening",
+      workers: WORKERS.map(ids),
+      clients: CLIENTS.map(() => "getId every 1s"),
+      show: [...allControl(), ...allDisc(), ...allData()],
+      dim: [],
+      packets: [],
+      msg: "",
+      dead: [],
+      frozen: []
+    };
+
     const steps = [
       {
+        ...base,
         title: "Coordinator listens",
-        subtitle: "Creates the socket file",
-        coord: "listening",
-        worker: "not started",
-        pipe: 0.25,
-        msg: "",
-        detail: "Coordinator calls listen(). That creates the Unix socket file at SOCKET_PATH. No worker is connected yet.",
-        from: null
+        subtitle: "node coordinator.js",
+        workers: WORKERS.map(() => "not started"),
+        clients: CLIENTS.map(() => "not started"),
+        show: [],
+        detail: "The coordinator binds 127.0.0.1:9000. It is the only address that workers and clients need to know in advance. If the port is already taken, it now exits with an error."
       },
       {
-        title: "Worker dials the path",
-        subtitle: "connect() to same path",
-        coord: "accepting…",
-        worker: "connecting…",
-        pipe: 0.25,
-        msg: "",
-        detail: "Worker calls connect(SOCKET_PATH). Same path means “find the process listening here,” not “share one data pipe.”",
-        from: null
+        ...base,
+        title: "Workers start their own servers",
+        subtitle: "node worker.js 9100 … 9104",
+        workers: WORKERS.map(() => "listening, no ID"),
+        clients: CLIENTS.map(() => "not started"),
+        show: [],
+        detail: "Each worker is also a server: it listens on its own port for clients. It has no worker ID yet, so a getId now would be answered with \"Worker not ready\"."
       },
       {
-        title: "OS accepts the call",
-        subtitle: "Two events, one socket",
-        coord: 'emit "connection"',
-        worker: 'emit "connected"',
-        pipe: 1,
-        msg: "",
-        detail: "Kernel accepts. Coordinator: new IPC + attach(socket) → emit \"connection\". Worker: socket connect → attach → emit \"connected\". Same session, two ends.",
-        from: null
+        ...base,
+        title: "Workers register",
+        subtitle: "Worker → coordinator",
+        workers: WORKERS.map(() => "registering"),
+        clients: CLIENTS.map(() => "not started"),
+        show: allControl(),
+        packets: send(allControl(), true),
+        msg: "register { pid, host, port }",
+        detail: "Each worker connects to port 9000 and sends register with its own host and port. That address is what clients will be given later."
       },
       {
-        title: "Worker registers",
-        subtitle: "App message on the pipe",
-        coord: "got register",
-        worker: "send register",
-        pipe: 1,
-        msg: "register",
-        detail: "Worker handler for \"connected\" sends { type: \"register\", pid }. That is your protocol, not a Node built-in.",
-        from: "worker"
+        ...base,
+        title: "Coordinator assigns worker IDs",
+        subtitle: "Lowest free ID, in registration order",
+        clients: CLIENTS.map(() => "not started"),
+        show: allControl(),
+        packets: send(allControl(), false),
+        msg: "assign { workerId }",
+        detail: "The coordinator picks the lowest free ID, stores the connection in workers[] and replies. The worker then creates new Snowflake(workerId). The diagram assumes the workers were started in port order."
       },
       {
-        title: "Coordinator assigns",
-        subtitle: "Allocates snowflake workerId",
-        coord: "send assign",
-        worker: "awaiting assign",
-        pipe: 1,
-        msg: "assign",
-        detail: "On that connection’s \"message\", type register → allocateWorkerId(), workers.push(conn), send { type: \"assign\", workerId }.",
-        from: "coord"
+        ...base,
+        title: "Heartbeats",
+        subtitle: "Every 1s, 3s timeout",
+        clients: CLIENTS.map(() => "not started"),
+        show: allControl(),
+        packets: send(allControl(), true),
+        msg: "heartbeat",
+        detail: "Each worker pings every second. Once a second the coordinator drops any worker that has been silent for more than 3 seconds and frees its ID."
       },
       {
-        title: "Worker ready",
-        subtitle: "Builds Snowflake",
-        coord: "in workers[]",
-        worker: "generator ready",
-        pipe: 1,
-        msg: "",
-        detail: "Worker receives assign, sets generator = new Snowflake(workerId). Handshake done. IDs are not generated yet.",
-        from: null
+        ...base,
+        title: "Clients ask who is available",
+        subtitle: "Client → coordinator",
+        clients: CLIENTS.map(() => "discovering"),
+        show: [...allControl(), ...allDisc()],
+        packets: send(allDisc(), true),
+        msg: "listWorkers { requestId }",
+        detail: "Four clients connect to port 9000. They do not ask for IDs here. They only ask which workers exist, and repeat the question every 5 seconds."
       },
       {
-        title: "getID → next → id",
-        subtitle: "Request / response",
-        coord: "send next",
-        worker: "send id",
-        pipe: 1,
-        msg: "next → id",
-        detail: "Later getID() round-robins a worker, send { type: \"next\", requestId }. Worker replies { type: \"id\", requestId, id }. pendingRequests matches the Promise.",
-        from: "both"
+        ...base,
+        title: "Coordinator returns the list",
+        subtitle: "Discovery reply",
+        clients: CLIENTS.map(() => "knows 5 workers"),
+        show: [...allControl(), ...allDisc()],
+        packets: send(allDisc(), false),
+        msg: "workers [ {workerId, host, port} × 5 ]",
+        detail: "Every client receives the same list of five live workers."
       },
       {
-        title: "Five workers, one path",
-        subtitle: "One address, five pipes",
-        coord: "5 connections",
-        worker: "W0…W4",
-        pipe: 1,
-        msg: "",
-        detail: "All workers use the same SOCKET_PATH only as the listen address. Each connect() gets its own net.Socket (and its own IPC wrapper). No shared bandwidth pipe — traffic is per-connection.",
-        from: null
+        ...base,
+        title: "Clients connect to every worker",
+        subtitle: "4 clients × 5 workers = 20 connections",
+        clients: CLIENTS.map(() => "5 connections"),
+        detail: "Each client opens one TCP connection to each worker, skipping worker IDs it is already connected to. With the 5 worker and 4 client connections to the coordinator, that is 29 connections in total."
+      },
+      {
+        ...base,
+        title: "getId goes straight to workers",
+        subtitle: "Coordinator is not on this path",
+        packets: send(allData(), true),
+        msg: "getId { requestId }",
+        detail: "Each client keeps its own round-robin position and sends 6 requests per second. With 5 workers, its first batch goes to IDs 0,1,2,3,4,0 and the next to 1,2,3,4,0,1."
+      },
+      {
+        ...base,
+        title: "Workers reply with IDs",
+        subtitle: "Unique across all four clients",
+        packets: send(allData(), false),
+        msg: "id { requestId, id }",
+        detail: "A worker is one process with one Snowflake instance, so it never gives two clients the same ID. Each client's duplicate check only sees its own IDs, not those of the other three."
+      },
+      {
+        ...base,
+        title: "A worker is killed",
+        subtitle: "Ctrl+C or kill -9 on :9102",
+        workers: ["ID 0", "ID 1", "dead, ID 2 freed", "ID 3", "ID 4"],
+        clients: CLIENTS.map(() => "4 connections"),
+        show: without(base.show, ["control-2", ...dataTo(2)]),
+        dead: [2],
+        detail: "The OS closes the worker's sockets. The coordinator removes it and frees ID 2 at once, without waiting for heartbeats. Each client removes its connection and carries on with the other four."
+      },
+      {
+        ...base,
+        title: "A replacement joins",
+        subtitle: "node worker.js 9102",
+        workers: ["ID 0", "ID 1", "new, gets ID 2", "ID 3", "ID 4"],
+        clients: CLIENTS.map(() => "finds it in ≤ 5s"),
+        show: [...allControl(), ...allDisc(), ...without(allData(), dataTo(2))],
+        packets: send(["control-2"], true),
+        msg: "register → assign 2",
+        detail: "ID 2 is the lowest free ID, so the new process gets it. Clients connect to it at their next discovery refresh."
+      },
+      {
+        ...base,
+        title: "A worker freezes",
+        subtitle: "kill -STOP on :9104 — the gap leases will close",
+        workers: ["ID 0", "ID 1", "ID 2", "ID 3", "frozen"],
+        clients: CLIENTS.map(() => "some x (timeout)"),
+        show: without(base.show, ["control-4"]),
+        frozen: [4],
+        packets: send(dataTo(4), true),
+        msg: "getId → no reply",
+        detail: "After about 3 to 4 seconds the coordinator drops it and frees ID 4. The client sockets stay open, so clients keep sending to it and get a timeout after 2s. They also skip a new ID 4 worker while the old connection exists. If the old one wakes, it can answer a few queued requests with ID 4 before it exits."
+      },
+      {
+        ...base,
+        title: "The coordinator dies",
+        subtitle: "Current code: the workers exit too",
+        coord: "dead",
+        workers: WORKERS.map(() => "exits"),
+        clients: CLIENTS.map(() => "all x"),
+        show: [],
+        dead: ["coord", 0, 1, 2, 3, 4],
+        detail: "worker.js calls process.exit(0) when it loses the coordinator. Clients log \"still using known workers\", but those workers are gone, so ID generation stops. Keeping workers alive here is only safe with a lease that makes them stop on their own."
       }
     ];
 
-    let i = 0;
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const els = {
-      title: document.getElementById("title"),
-      subtitle: document.getElementById("subtitle"),
-      detail: document.getElementById("detail"),
-      stepLabel: document.getElementById("stepLabel"),
-      coord: document.getElementById("coordState"),
-      worker: document.getElementById("workerState"),
-      pipe: document.getElementById("pipe"),
-      bubble: document.getElementById("bubble"),
-      msg: document.getElementById("msgText"),
-      pkt: document.getElementById("pkt"),
-      prev: document.getElementById("prev"),
-      next: document.getElementById("next")
+    // ---- rendering ----
+    let index = 0;
+    let frame = null;
+
+    const paintNode = (node, state, text) => {
+      node.sub.textContent = text;
+      const color = state === "dead" ? "dead" : state === "frozen" ? "frozen" : text === "not started" ? "off" : node.color;
+      node.rect.setAttribute("fill", `var(--${color})`);
     };
 
-    function paint() {
-      const s = steps[i];
-      els.title.textContent = s.title;
-      els.subtitle.textContent = s.subtitle;
-      els.detail.textContent = s.detail;
-      els.stepLabel.textContent = `${i + 1} / ${steps.length}`;
-      els.coord.textContent = s.coord;
-      els.worker.textContent = s.worker;
-      els.pipe.setAttribute("opacity", String(s.pipe));
-      els.bubble.setAttribute("opacity", s.msg ? "1" : "0");
-      els.msg.textContent = s.msg || "";
-      els.prev.disabled = i === 0;
-      els.next.disabled = i === steps.length - 1;
+    const animate = (packets) => {
+      cancelAnimationFrame(frame);
+      packetLayer.replaceChildren();
+      if (reduceMotion || packets.length === 0) return;
 
-      if (!s.from || reduce) {
-        els.pkt.setAttribute("opacity", "0");
-        return;
+      const dots = packets.map(({ key, toFar }) => {
+        const { from, to } = edges[key];
+        return {
+          el: make("circle", { r: 5, fill: "var(--ink)" }, packetLayer),
+          start: toFar ? from : to,
+          end: toFar ? to : from
+        };
+      });
+
+      const began = performance.now();
+      const tick = (now) => {
+        const t = Math.min(Math.max((now - began) / 1100, 0), 1);
+        const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        for (const { el, start, end } of dots) {
+          el.setAttribute("cx", start[0] + (end[0] - start[0]) * eased);
+          el.setAttribute("cy", start[1] + (end[1] - start[1]) * eased);
+        }
+        if (t < 1) frame = requestAnimationFrame(tick);
+      };
+      tick(began);
+    };
+
+    const paint = () => {
+      const step = steps[index];
+      document.getElementById("title").textContent = step.title;
+      document.getElementById("subtitle").textContent = step.subtitle;
+      document.getElementById("detail").textContent = step.detail;
+      document.getElementById("stepLabel").textContent = `${index + 1} / ${steps.length}`;
+      document.getElementById("prev").disabled = index === 0;
+      document.getElementById("next").disabled = index === steps.length - 1;
+
+      paintNode(coordNode, step.dead.includes("coord") ? "dead" : "", step.coord);
+      workerNodes.forEach((node, w) => {
+        const state = step.dead.includes(w) ? "dead" : step.frozen.includes(w) ? "frozen" : "";
+        paintNode(node, state, step.workers[w]);
+      });
+      clientNodes.forEach((node, c) => paintNode(node, "", step.clients[c]));
+
+      const active = new Set(step.packets.map((p) => p.key));
+      for (const [key, edge] of Object.entries(edges)) {
+        const visible = step.show.includes(key);
+        const quiet = key.startsWith("data-") ? 0.28 : 0.45;
+        edge.line.setAttribute("opacity", !visible ? 0 : active.has(key) ? 0.9 : quiet);
       }
 
-      els.pkt.setAttribute("opacity", "1");
-      if (s.from === "both") {
-        els.pkt.setAttribute("cx", "368");
-        els.pkt.setAttribute("cy", "140");
-        return;
+      bubble.setAttribute("opacity", step.msg ? 1 : 0);
+      bubbleText.textContent = step.msg;
+      if (step.msg) {
+        const width = step.msg.length * 7.9 + 24;
+        bubbleRect.setAttribute("width", width);
+        bubbleRect.setAttribute("x", 368 - width / 2);
       }
 
-      const start = s.from === "worker" ? 496 : 240;
-      const end = s.from === "worker" ? 240 : 496;
-      els.pkt.setAttribute("cx", String(start));
-      els.pkt.setAttribute("cy", "140");
-      const anim = els.pkt.animate(
-        [{ cx: start }, { cx: end }],
-        { duration: 700, easing: "ease-in-out", fill: "forwards" }
-      );
-      anim.onfinish = () => els.pkt.setAttribute("cx", String(end));
-    }
+      animate(step.packets);
+    };
 
-    els.prev.addEventListener("click", () => { if (i > 0) { i -= 1; paint(); } });
-    els.next.addEventListener("click", () => { if (i < steps.length - 1) { i += 1; paint(); } });
+    const go = (delta) => {
+      index = Math.min(Math.max(index + delta, 0), steps.length - 1);
+      paint();
+    };
+
+    document.getElementById("prev").addEventListener("click", () => go(-1));
+    document.getElementById("next").addEventListener("click", () => go(1));
+    document.getElementById("replay").addEventListener("click", () => paint());
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowLeft") go(-1);
+      if (event.key === "ArrowRight") go(1);
+    });
+
     paint();
   </script>
 </body>

@@ -113,9 +113,7 @@ class IPC extends EventEmitter {
         });
 
         this.server.on("error", err => {
-            if (err.code !== "EADDRINUSE") {
-                this.emit("error", err);
-            }
+            this.emit("error", err);
         });
 
         this.server.listen(this.port, this.host);
